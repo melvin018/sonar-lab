@@ -22,7 +22,7 @@ object Dsp {
     const val BAND_HI = 23_000.0
     const val LISTEN_S = 0.05
     const val MAX_RANGE = 3.0
-    const val BLANK_M = 0.15
+    const val BLANK_M = 0.25
     var EPS = 0.001
 
     // ---------- waveforms ----------
@@ -174,13 +174,35 @@ object Dsp {
     class Baseline(val mean: Response, val noise: DoubleArray)
 
     fun calibrate(rs: List<Response>): Baseline {
-        val mean = averageResponse(rs)
-        val n = profileLen(); val noise = DoubleArray(n)
-        for (r in rs) for (i in 0 until n) noise[i] += hypot(r.re[i] - mean.re[i], r.im[i] - mean.im[i]) / rs.size
+        // Per-range MEDIAN (real and imaginary parts separately), so a few pings disturbed
+        // by a hand that was still near the phone can't skew the empty-room snapshot.
+        val n = profileLen(); val mr = DoubleArray(n); val mi = DoubleArray(n)
+        val col = DoubleArray(rs.size)
+        for (i in 0 until n) {
+            for (k in rs.indices) col[k] = rs[k].re[i]; col.sort(); mr[i] = col[rs.size / 2]
+            for (k in rs.indices) col[k] = rs[k].im[i]; col.sort(); mi[i] = col[rs.size / 2]
+        }
+        val mean = Response(mr, mi)
+        val noise = DoubleArray(n)
+        for (i in 0 until n) {
+            for (k in rs.indices) col[k] = hypot(rs[k].re[i] - mr[i], rs[k].im[i] - mi[i])
+            col.sort(); noise[i] = 1.25 * col[rs.size / 2]
+        }
         // smooth over ~2 cm so one lucky bin can't hide a target
         val w = 6
         val sm = DoubleArray(n) { i -> var mx = 0.0; for (k in max(0, i - w)..min(n - 1, i + w)) mx = max(mx, noise[k]); mx }
         return Baseline(mean, sm)
+    }
+
+    /** Let the background slowly absorb whatever stays still (alpha per reading). */
+    fun adapt(b: Baseline, rs: List<Response>, alpha: Double) {
+        val n = profileLen()
+        for (i in 0 until n) {
+            var r = 0.0; var q = 0.0
+            for (x in rs) { r += x.re[i]; q += x.im[i] }
+            r /= rs.size; q /= rs.size
+            b.mean.re[i] += alpha * (r - b.mean.re[i]); b.mean.im[i] += alpha * (q - b.mean.im[i])
+        }
     }
 
     /** Mean of the calibration responses (complex): the empty room. */
@@ -216,7 +238,12 @@ object Dsp {
             if (r > bestR && diff[i] >= minLevel) { bestR = r; best = i }
         }
         val ok = best >= 0 && bestR >= minRatio
-        return Target(if (ok) binToMeters(best) else null, bestR, diff)
+        if (!ok) return Target(null, bestR, diff)
+        // detection by ratio, but report where that echo is strongest (its true arrival)
+        val win = (2 * 0.15 / C * FS).toInt()
+        var peak = best
+        for (i in max(blank, best - win)..min(change.size - 1, best + win)) if (change[i] > change[peak]) peak = i
+        return Target(binToMeters(peak), bestR, diff)
     }
 
     fun findTarget(change: DoubleArray, minSnr: Double = 6.0, minLevel: Double = 0.004, blankM: Double = BLANK_M): Target {

@@ -38,6 +38,8 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var glyph: GlyphCtl
     private lateinit var sensors: SensorManager
     @Volatile private var heading = 0.0
+    @Volatile private var currentTab = 0
+    @Volatile private var calibrating = false
     @Volatile private var saveClips = true
     private val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
 
@@ -73,6 +75,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         sonarStatus.postDelayed({ updateGlyphStatus() }, 1500)
     }
     override fun onPause() { super.onPause(); stopWorker(); sensors.unregisterListener(this); glyph.off() }
@@ -80,6 +83,16 @@ class MainActivity : Activity(), SensorEventListener {
 
     private val rot = FloatArray(9); private val ori = FloatArray(3)
     override fun onSensorChanged(e: SensorEvent) {
+        if (e.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
+            // Picked up or bumped while in Sonar: the empty-room snapshot is no longer valid.
+            val a = kotlin.math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+            if (a > 2.5f && currentTab == 0 && !calibrating && baselines.isNotEmpty()) {
+                baselines.clear(); baselineFile(false).delete(); baselineFile(true).delete()
+                glyph.off()
+                runOnUiThread { dots.show("--.--m", false); echo.show(null, null); sonarStatus.text = statusLine("PHONE MOVED · CALIBRATE AGAIN") }
+            }
+            return
+        }
         SensorManager.getRotationMatrixFromVector(rot, e.values)
         SensorManager.getOrientation(rot, ori)
         heading = ori[0] + Math.PI     // azimuth of the top edge; the speaker is on the bottom edge
@@ -193,7 +206,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun show(i: Int) {
-        stopWorker(); glyph.off()
+        stopWorker(); glyph.off(); currentTab = i
         panels.forEachIndexed { k, v -> v.visibility = if (k == i) View.VISIBLE else View.GONE }
         tabs.forEachIndexed { k, t ->
             t.setTextColor(if (k == i) Theme.FG else Theme.DIM)
@@ -254,11 +267,19 @@ class MainActivity : Activity(), SensorEventListener {
         if (!hasMic()) return
         startWorker {
             val k = keyed
+            calibrating = true
+            try {
+            for (c in 3 downTo 1) {
+                if (!running) return@startWorker
+                runOnUiThread { dots.show("    $c ", false); sonarStatus.text = "STEP AWAY FROM THE PHONE · $c" }
+                Thread.sleep(1000)
+            }
             runOnUiThread { dots.show("-----m", false); sonarStatus.text = "CALIBRATING · keep the space in front clear" }
             val rs = pings(16, k) { i -> runOnUiThread { sonarStatus.text = "CALIBRATING $i/16 · keep it clear" } }
             if (rs.size < 8) { runOnUiThread { sonarStatus.text = statusLine("NO ECHO · raise volume") }; return@startWorker }
             val b = Dsp.calibrate(rs); baselines[k] = b; saveBaseline(k, b)
             runOnUiThread { dots.show("--.--m", false); sonarStatus.text = statusLine("BASELINE SAVED") }
+            } finally { calibrating = false }
         }
     }
 
@@ -268,6 +289,8 @@ class MainActivity : Activity(), SensorEventListener {
         if (rs.isEmpty()) return false
         val b = baselines[k]
         val t = if (b != null) Dsp.findTarget(Dsp.changeProfile(rs, b.mean), b) else Dsp.findTarget(Dsp.changeProfile(rs, null))
+        // slowly absorb things that stay still, so the sonar reacts to movement (intrusion-style)
+        if (b != null) Dsp.adapt(b, rs, 0.03)
         glyph.distance(t.meters)
         runOnUiThread {
             dots.show(t.meters?.let { String.format(Locale.US, "%.2fm", it) } ?: "--.--m", t.meters != null)
@@ -294,18 +317,24 @@ class MainActivity : Activity(), SensorEventListener {
         if (!hasMic()) return
         startWorker {
             runOnUiThread { radarBtn.text = "Stop" }
-            val n = Dsp.profileLen(); val mr = DoubleArray(n); val mi = DoubleArray(n); var cnt = 0
+            val n = Dsp.profileLen(); val mr = DoubleArray(n); val mi = DoubleArray(n); val nz = DoubleArray(n); var cnt = 0
             while (running) {
                 val h = heading
                 val rs = pings(2, keyed)
                 if (rs.isEmpty()) continue
+                // what every direction has in common (phone ringing, table) = running mean;
+                // how much each range normally wobbles = running noise
+                val prof = Dsp.changeProfile(rs, Dsp.Response(mr.copyOf(), mi.copyOf()))
                 for (r in rs) {
                     val w = 1.0 / minOf(++cnt, 40)
                     for (i in 0 until n) { mr[i] += (r.re[i] - mr[i]) * w; mi[i] += (r.im[i] - mi[i]) * w }
                 }
-                if (cnt < 4) continue
-                val prof = Dsp.changeProfile(rs, Dsp.Response(mr.copyOf(), mi.copyOf()))
-                radar.add(h, prof, 0.2)
+                for (i in 0 until n) nz[i] = if (cnt <= 2) prof[i] else 0.95 * nz[i] + 0.05 * prof[i]
+                if (cnt < 6) continue
+                // keep only echoes that clearly stand out from their range's normal wobble
+                val med = nz.sorted()[n / 2] + 1e-9
+                val clean = DoubleArray(n) { i -> maxOf(0.0, prof[i] / (nz[i] + 0.25 * med) - 2.0) }
+                radar.add(h, clean, Dsp.BLANK_M)
                 val deg = ((Math.toDegrees(h) % 360) + 360) % 360
                 runOnUiThread { radarStatus.text = String.format(Locale.US, "SWEEPING · HEADING %03.0f° · %d READINGS · keep turning slowly", deg, radar.readings) }
             }

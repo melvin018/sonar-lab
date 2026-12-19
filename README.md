@@ -39,9 +39,9 @@ android/     Kotlin app for the Nothing Phone (1): Sonar · Radar · Detect · E
 
 Early-stage research prototype. Built and tested against simulation first, now being validated on real hardware.
 
-- **Simulation:** 15 Android unit tests and the Python self-test cover ranging, spoofing, empty rooms, beacons, FSK, sonar, taps, coil whine and decoding, including a resonant-speaker model.
-- **Real hardware (Nothing Phone (1), raw `UNPROCESSED` mic):** sonar echoes detected at SNR ≈ 14 in plain mode. v0.2 testing showed a fixed false reading ~0.15–0.2 m from the phone, caused by sub-sample speaker/mic timing wobble; v0.3 adds sub-sample alignment and per-range noise calibration. Radar sweeps run on the phone (rough sketch). Hardware confirmation of v0.3 is in progress.
-- **Limits:** about 2 m range; the phone must stay still; it detects *that* something changed, not *what*; the radar map is a rough sketch (about ±10–20°).
+- **Simulation:** 16 Android unit tests and the Python self-test cover ranging, spoofing, empty rooms, beacons, FSK, sonar, taps, coil whine and decoding, including a resonant-speaker model.
+- **Real hardware (Nothing Phone (1), raw `UNPROCESSED` mic):** sonar echoes detected at SNR ≈ 14 in plain mode. v0.2 testing showed a fixed false reading ~0.15–0.2 m from the phone, caused by sub-sample speaker/mic timing wobble; v0.3 added sub-sample alignment and per-range noise calibration (clean graph on hardware); v0.4 adds a calibration countdown, median-based calibration, slow background adaptation and a 0.25 m ignore zone after a person near the phone during calibration caused a false close reading. Radar sweeps run on the phone (rough sketch). Hardware confirmation of v0.4 is in progress.
+- **Limits:** about 0.25–2 m range; the phone must stay still; it detects *that* something changed, not *what*; the radar map is a rough sketch (about ±10–20°).
 
 ## Run it
 

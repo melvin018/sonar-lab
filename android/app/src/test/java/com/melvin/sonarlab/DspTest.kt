@@ -36,7 +36,7 @@ class DspTest {
         return re.copyOf(x.size)
     }
 
-    private fun simRec(tx: DoubleArray, dist: Double?, spoof: Boolean, seed: Long): DoubleArray {
+    private fun simRec(tx: DoubleArray, dist: Double?, spoof: Boolean, seed: Long, hand: Double? = null): DoubleArray {
         val rng = Random(seed)
         val lat = 300
         val out = conv(tx, speaker)
@@ -50,6 +50,7 @@ class DspTest {
         add(out, 2 * 2.6 / Dsp.C, 0.02)
         add(out, 2 * 0.18 / Dsp.C, 0.25)            // strong close reflector (keyboard tray / table edge)
         if (dist != null) add(out, 2 * dist / Dsp.C, 0.08)
+        if (hand != null) add(out, 2 * hand / Dsp.C, 0.15)   // hand still near the phone
         if (spoof) add(conv(Dsp.plainChirp(), speaker), 2 * 0.35 / Dsp.C, 0.25)   // attacker's own speaker
         // real phones: speaker/mic timing wobbles by a fraction of a sample, and level by a few %
         val jittered = fracDelay(rec, rng.nextDouble() - 0.5)
@@ -66,6 +67,19 @@ class DspTest {
     private fun reading(keyed: Boolean, dist: Double?, spoof: Boolean): Double? {
         val base = Dsp.calibrate(responses(keyed, null, false, 16, 1))
         return Dsp.findTarget(Dsp.changeProfile(responses(keyed, dist, spoof, if (keyed) 8 else 4, 7), base.mean), base).meters
+    }
+
+    /** v0.3 bug on the real phone: the user was still near / walking away during the first calibration pings. */
+    @Test fun handDuringCalibrationIsIgnored() {
+        for (keyed in listOf(false, true)) {
+            val cal = List(16) { k ->
+                val ref = if (keyed) Dsp.keyedChirp(key, 2000L + k) else Dsp.plainChirp()
+                Dsp.response(simRec(Dsp.buildTx(ref), null, false, 900L + k, hand = if (k < 5) 0.30 + 0.05 * k else null), ref)!!
+            }
+            val base = Dsp.calibrate(cal)
+            val t = Dsp.findTarget(Dsp.changeProfile(responses(keyed, null, false, if (keyed) 8 else 4, 7), base.mean), base)
+            assertNull("keyed=$keyed", t.meters)
+        }
     }
 
     @Test fun plainRanges() { for (d in listOf(0.3, 0.4, 0.8, 1.5)) assertEquals(d, reading(false, d, false)!!, 0.03) }
