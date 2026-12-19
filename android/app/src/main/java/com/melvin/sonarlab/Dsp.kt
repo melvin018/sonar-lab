@@ -23,6 +23,7 @@ object Dsp {
     const val LISTEN_S = 0.05
     const val MAX_RANGE = 3.0
     const val BLANK_M = 0.15
+    var EPS = 0.001
 
     // ---------- waveforms ----------
     fun fade(x: DoubleArray, ms: Double): DoubleArray {
@@ -122,32 +123,65 @@ object Dsp {
         val xr = rec.copyOf(n); val xi = DoubleArray(n)
         val rr = ref.copyOf(n); val ri = DoubleArray(n)
         fft(xr, xi, false); fft(rr, ri, false)
-        val lo = ceil(BAND_LO * n / FS).toInt(); val hi = min(floor(BAND_HI * n / FS).toInt(), n / 2 - 1)
+        // Fixed 18-22 kHz Hann window: every pulse, plain or keyed, yields the SAME
+        // effective filter, so per-ping code differences can't leave residue.
+        val lo = ceil(18_000.0 * n / FS).toInt(); val hi = min(floor(22_000.0 * n / FS).toInt(), n / 2 - 1)
         var pm = 0.0
         for (k in lo..hi) pm += rr[k] * rr[k] + ri[k] * ri[k]
-        val eps = 0.1 * pm / (hi - lo + 1) + 1e-12
+        val eps = EPS * pm / (hi - lo + 1) + 1e-12
         val yr = DoubleArray(n); val yi = DoubleArray(n)
         for (k in lo..hi) {
-            val den = rr[k] * rr[k] + ri[k] * ri[k] + eps
-            yr[k] = 2 * (xr[k] * rr[k] + xi[k] * ri[k]) / den
-            yi[k] = 2 * (xi[k] * rr[k] - xr[k] * ri[k]) / den
+            val p2 = rr[k] * rr[k] + ri[k] * ri[k]
+            val win = 0.5 - 0.5 * cos(2 * PI * (k - lo) / (hi - lo))
+            val g = 2 * win / (p2 + eps)
+            yr[k] = (xr[k] * rr[k] + xi[k] * ri[k]) * g
+            yi[k] = (xi[k] * rr[k] - xr[k] * ri[k]) * g
         }
+        val zr = yr.copyOf(); val zi = yi.copyOf()          // keep the spectrum for the fine shift
         fft(yr, yi, true)
         var d = 0; var best = -1.0
         for (i in 0 until m) { val v = yr[i] * yr[i] + yi[i] * yi[i]; if (v > best) { best = v; d = i } }
         if (best <= 1e-18) return null
-        val dr = yr[d]; val di = yi[d]; val dd = dr * dr + di * di
+        // Sub-sample timing: Android's speaker and mic clocks drift by fractions of a sample
+        // between pings. Find the direct path's exact (fractional) arrival and shift it to 0,
+        // so the strong close-range echoes line up with the calibration every time.
+        val a = hypot(yr[max(0, d - 1)], yi[max(0, d - 1)]); val b = hypot(yr[d], yi[d]); val c = hypot(yr[d + 1], yi[d + 1])
+        val den2 = a - 2 * b + c
+        val tau = d + if (abs(den2) > 1e-12) (0.5 * (a - c) / den2).coerceIn(-0.5, 0.5) else 0.0
+        for (k in 0 until n) {
+            if (zr[k] == 0.0 && zi[k] == 0.0) continue
+            val ph = 2 * PI * k * tau / n
+            val cr = cos(ph); val ci = sin(ph)
+            val r0 = zr[k] * cr - zi[k] * ci; val i0 = zr[k] * ci + zi[k] * cr
+            zr[k] = r0; zi[k] = i0
+        }
+        fft(zr, zi, true)
+        val dr = zr[0]; val di = zi[0]; val dd = dr * dr + di * di
+        if (dd <= 1e-18) return null
         val len = profileLen()
         val gr = DoubleArray(len); val gi = DoubleArray(len)
-        for (i in 0 until len) if (d + i < n / 2) {
-            val a = yr[d + i]; val b = yi[d + i]
-            gr[i] = (a * dr + b * di) / dd; gi[i] = (b * dr - a * di) / dd
+        for (i in 0 until len) if (i < n / 2) {
+            val p = zr[i]; val q = zi[i]
+            gr[i] = (p * dr + q * di) / dd; gi[i] = (q * dr - p * di) / dd
         }
         return Response(gr, gi)
     }
 
     fun profileLen() = (2 * MAX_RANGE / C * FS).toInt()
     fun binToMeters(i: Int) = i.toDouble() / FS * C / 2
+
+    /** Empty room: mean response, plus how much each range normally wobbles between pings. */
+    class Baseline(val mean: Response, val noise: DoubleArray)
+
+    fun calibrate(rs: List<Response>): Baseline {
+        val mean = averageResponse(rs)
+        val n = profileLen(); val noise = DoubleArray(n)
+        for (r in rs) for (i in 0 until n) noise[i] += hypot(r.re[i] - mean.re[i], r.im[i] - mean.im[i]) / rs.size
+        // smooth over ~2 cm so one lucky bin can't hide a target
+        val w = 6
+        val sm = DoubleArray(n) { i -> var mx = 0.0; for (k in max(0, i - w)..min(n - 1, i + w)) mx = max(mx, noise[k]); mx }
+        return Baseline(mean, sm)
+    }
 
     /** Mean of the calibration responses (complex): the empty room. */
     fun averageResponse(rs: List<Response>): Response {
@@ -167,6 +201,23 @@ object Dsp {
     }
 
     data class Target(val meters: Double?, val snr: Double, val diff: DoubleArray)
+
+    /**
+     * With a calibration noise profile: report the range where the change most exceeds
+     * that range's normal ping-to-ping wobble (a per-range CFAR test).
+     */
+    fun findTarget(change: DoubleArray, base: Baseline, minRatio: Double = 3.0, minLevel: Double = 0.004, blankM: Double = BLANK_M): Target {
+        val blank = (2 * blankM / C * FS).toInt()
+        val floorAll = base.noise.drop(blank).sorted().let { it[it.size / 2] } + 1e-9
+        val diff = DoubleArray(change.size) { if (it < blank) 0.0 else max(0.0, change[it] - base.noise[it]) }
+        var best = -1; var bestR = 0.0
+        for (i in blank until change.size) {
+            val r = change[i] / (base.noise[i] + 0.25 * floorAll)
+            if (r > bestR && diff[i] >= minLevel) { bestR = r; best = i }
+        }
+        val ok = best >= 0 && bestR >= minRatio
+        return Target(if (ok) binToMeters(best) else null, bestR, diff)
+    }
 
     fun findTarget(change: DoubleArray, minSnr: Double = 6.0, minLevel: Double = 0.004, blankM: Double = BLANK_M): Target {
         val blank = (2 * blankM / C * FS).toInt()

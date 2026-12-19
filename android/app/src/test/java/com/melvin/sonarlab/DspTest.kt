@@ -23,6 +23,19 @@ class DspTest {
         return y
     }
 
+    /** Shift a signal by a fractional number of samples (FFT phase ramp). */
+    private fun fracDelay(x: DoubleArray, d: Double): DoubleArray {
+        val n = Dsp.nextPow2(x.size * 2); val re = x.copyOf(n); val im = DoubleArray(n)
+        Dsp.fft(re, im, false)
+        for (k in 0 until n) {
+            val f = if (k <= n / 2) k.toDouble() else (k - n).toDouble()
+            val ph = -2 * PI * f * d / n; val c = cos(ph); val s = kotlin.math.sin(ph)
+            val r0 = re[k] * c - im[k] * s; im[k] = re[k] * s + im[k] * c; re[k] = r0
+        }
+        Dsp.fft(re, im, true)
+        return re.copyOf(x.size)
+    }
+
     private fun simRec(tx: DoubleArray, dist: Double?, spoof: Boolean, seed: Long): DoubleArray {
         val rng = Random(seed)
         val lat = 300
@@ -35,10 +48,14 @@ class DspTest {
         add(out, 0.0, 1.0)
         add(out, 2 * 1.9 / Dsp.C, 0.03)
         add(out, 2 * 2.6 / Dsp.C, 0.02)
+        add(out, 2 * 0.18 / Dsp.C, 0.25)            // strong close reflector (keyboard tray / table edge)
         if (dist != null) add(out, 2 * dist / Dsp.C, 0.08)
         if (spoof) add(conv(Dsp.plainChirp(), speaker), 2 * 0.35 / Dsp.C, 0.25)   // attacker's own speaker
-        for (i in rec.indices) rec[i] += rng.nextGaussian() * 0.01 + 0.2 * Math.sin(2 * Math.PI * 220 * i / Dsp.FS)
-        return rec
+        // real phones: speaker/mic timing wobbles by a fraction of a sample, and level by a few %
+        val jittered = fracDelay(rec, rng.nextDouble() - 0.5)
+        val g = 1 + 0.03 * rng.nextGaussian()
+        for (i in jittered.indices) jittered[i] = jittered[i] * g + rng.nextGaussian() * 0.01 + 0.2 * Math.sin(2 * Math.PI * 220 * i / Dsp.FS)
+        return jittered
     }
 
     private fun responses(keyed: Boolean, dist: Double?, spoof: Boolean, n: Int, seed: Long) = List(n) { k ->
@@ -47,11 +64,11 @@ class DspTest {
     }
 
     private fun reading(keyed: Boolean, dist: Double?, spoof: Boolean): Double? {
-        val base = Dsp.averageResponse(responses(keyed, null, false, 16, 1))
-        return Dsp.findTarget(Dsp.changeProfile(responses(keyed, dist, spoof, 4, 7), base)).meters
+        val base = Dsp.calibrate(responses(keyed, null, false, 16, 1))
+        return Dsp.findTarget(Dsp.changeProfile(responses(keyed, dist, spoof, if (keyed) 8 else 4, 7), base.mean), base).meters
     }
 
-    @Test fun plainRanges() { for (d in listOf(0.4, 0.8, 1.5)) assertEquals(d, reading(false, d, false)!!, 0.03) }
+    @Test fun plainRanges() { for (d in listOf(0.3, 0.4, 0.8, 1.5)) assertEquals(d, reading(false, d, false)!!, 0.03) }
     @Test fun keyedRanges() { for (d in listOf(0.3, 0.8, 1.5)) assertEquals(d, reading(true, d, false)!!, 0.03) }
     @Test fun spoofFoolsPlain() { assertEquals(0.35, reading(false, 0.8, true)!!, 0.05) }
     @Test fun spoofRejectedByKeyed() { assertEquals(0.8, reading(true, 0.8, true)!!, 0.03) }

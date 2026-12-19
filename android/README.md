@@ -1,4 +1,4 @@
-# Sonar Lab (Android) v0.2
+# Sonar Lab (Android) v0.3
 
 Acoustic sensing & counter-surveillance for the Nothing Phone (1), using only its speaker and mic (17–23 kHz).
 
@@ -14,9 +14,11 @@ Acoustic sensing & counter-surveillance for the Nothing Phone (1), using only it
 **Glyph lights:** bottom strip = distance, all lights flash on alerts. Enable Nothing's debug mode (lasts 48 h):
 `adb shell settings put global nt_glyph_interface_debug_enable 1`
 
-## How the sonar works (v0.2)
+## How the sonar works (v0.3)
 - Channel estimation by band-limited Wiener deconvolution of each recording by the pulse that was sent, so the result is the room's response regardless of pulse code.
+- Sub-sample alignment: the direct path's fractional arrival time is measured and shifted to zero, because Android's speaker and mic timing wobble between pings.
 - Normalised to the direct speaker→mic path, then the empty-room response is subtracted **coherently** (complex), which removes the phone's own ringing and static furniture.
+- Calibration also measures how much each range normally wobbles; a target is reported only where the change clearly exceeds that (per-range CFAR), so strong close reflectors can't cause false readings.
 - Keyed pulses: HMAC-SHA256(key, counter) chooses sub-band, sweep direction and polarity for 32 × 1 ms segments. An attacker without the key can't inject a matching echo.
 
 ## Build

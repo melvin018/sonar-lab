@@ -21,7 +21,7 @@ android/     Kotlin app for the Nothing Phone (1): Sonar · Radar · Detect · E
 
 ## How it works
 
-**Sonar.** The phone plays a short 18–22 kHz pulse and records at 48 kHz. Each recording is deconvolved by the pulse that was sent (band-limited Wiener deconvolution), giving the room's impulse response regardless of which pulse was used. The response is normalised to the direct speaker→mic path, and an empty-room calibration is subtracted *coherently* (complex), which cancels the phone's own ringing and static furniture. What's left is what changed; its delay × 343 m/s ÷ 2 is the distance.
+**Sonar.** The phone plays a short 18–22 kHz pulse and records at 48 kHz. Each recording is deconvolved by the pulse that was sent (band-limited Wiener deconvolution), giving the room's impulse response regardless of which pulse was used. The response is normalised to the direct speaker→mic path, and an empty-room calibration is subtracted *coherently* (complex), which cancels the phone's own ringing and static furniture. Each ping is first aligned to a fraction of a sample, and calibration records how much every range normally wobbles, so only real changes are reported. What's left is what changed; its delay × 343 m/s ÷ 2 is the distance.
 
 **Keyed pulses.** Each 32 ms pulse is 32 × 1 ms chirp segments. HMAC bits pick each segment's 1 kHz sub-band, sweep direction and polarity, with a fresh counter every ping. In simulation, an attacker injecting a louder fake echo fools plain chirps (reports the fake object) but is rejected by keyed pulses (reports the real one).
 
@@ -40,7 +40,7 @@ android/     Kotlin app for the Nothing Phone (1): Sonar · Radar · Detect · E
 Early-stage research prototype. Built and tested against simulation first, now being validated on real hardware.
 
 - **Simulation:** 15 Android unit tests and the Python self-test cover ranging, spoofing, empty rooms, beacons, FSK, sonar, taps, coil whine and decoding, including a resonant-speaker model.
-- **Real hardware (Nothing Phone (1), raw `UNPROCESSED` mic):** sonar echoes detected at SNR ≈ 14 in plain mode. Keyed mode was too noisy in v0.1 because the real speaker smears each pulse. v0.2 replaces matched filtering with deconvolution and coherent background subtraction to fix this; hardware confirmation is in progress.
+- **Real hardware (Nothing Phone (1), raw `UNPROCESSED` mic):** sonar echoes detected at SNR ≈ 14 in plain mode. v0.2 testing showed a fixed false reading ~0.15–0.2 m from the phone, caused by sub-sample speaker/mic timing wobble; v0.3 adds sub-sample alignment and per-range noise calibration. Radar sweeps run on the phone (rough sketch). Hardware confirmation of v0.3 is in progress.
 - **Limits:** about 2 m range; the phone must stay still; it detects *that* something changed, not *what*; the radar map is a rough sketch (about ±10–20°).
 
 ## Run it

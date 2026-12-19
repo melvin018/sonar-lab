@@ -33,7 +33,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var worker: Thread? = null
     @Volatile private var volume = 0.6f
     @Volatile private var keyed = false
-    private val baselines = HashMap<Boolean, Dsp.Response>()
+    private val baselines = HashMap<Boolean, Dsp.Baseline>()
     private lateinit var key: ByteArray
     private lateinit var glyph: GlyphCtl
     private lateinit var sensors: SensorManager
@@ -257,7 +257,7 @@ class MainActivity : Activity(), SensorEventListener {
             runOnUiThread { dots.show("-----m", false); sonarStatus.text = "CALIBRATING · keep the space in front clear" }
             val rs = pings(16, k) { i -> runOnUiThread { sonarStatus.text = "CALIBRATING $i/16 · keep it clear" } }
             if (rs.size < 8) { runOnUiThread { sonarStatus.text = statusLine("NO ECHO · raise volume") }; return@startWorker }
-            val b = Dsp.averageResponse(rs); baselines[k] = b; saveBaseline(k, b)
+            val b = Dsp.calibrate(rs); baselines[k] = b; saveBaseline(k, b)
             runOnUiThread { dots.show("--.--m", false); sonarStatus.text = statusLine("BASELINE SAVED") }
         }
     }
@@ -266,11 +266,12 @@ class MainActivity : Activity(), SensorEventListener {
         val k = keyed
         val rs = pings(if (k) 8 else 4, k)
         if (rs.isEmpty()) return false
-        val t = Dsp.findTarget(Dsp.changeProfile(rs, baselines[k]))
+        val b = baselines[k]
+        val t = if (b != null) Dsp.findTarget(Dsp.changeProfile(rs, b.mean), b) else Dsp.findTarget(Dsp.changeProfile(rs, null))
         glyph.distance(t.meters)
         runOnUiThread {
             dots.show(t.meters?.let { String.format(Locale.US, "%.2fm", it) } ?: "--.--m", t.meters != null)
-            sonarStatus.text = statusLine(String.format(Locale.US, "SNR %.1f", t.snr))
+            sonarStatus.text = statusLine(String.format(Locale.US, if (b != null) "SIGNAL %.1fx" else "SNR %.1f", t.snr))
             echo.show(t.diff, t.meters)
         }
         return true
@@ -423,14 +424,16 @@ class MainActivity : Activity(), SensorEventListener {
         return k
     }
 
-    private fun baselineFile(k: Boolean) = File(filesDir, if (k) "baseline2_keyed.bin" else "baseline2_plain.bin")
-    private fun saveBaseline(k: Boolean, b: Dsp.Response) = DataOutputStream(baselineFile(k).outputStream()).use { o ->
-        o.writeInt(b.re.size); b.re.forEach { o.writeDouble(it) }; b.im.forEach { o.writeDouble(it) }
+    private fun baselineFile(k: Boolean) = File(filesDir, if (k) "baseline3_keyed.bin" else "baseline3_plain.bin")
+    private fun saveBaseline(k: Boolean, b: Dsp.Baseline) = DataOutputStream(baselineFile(k).outputStream()).use { o ->
+        o.writeInt(b.noise.size)
+        b.mean.re.forEach { o.writeDouble(it) }; b.mean.im.forEach { o.writeDouble(it) }; b.noise.forEach { o.writeDouble(it) }
     }
-    private fun loadBaseline(k: Boolean): Dsp.Response? = try {
+    private fun loadBaseline(k: Boolean): Dsp.Baseline? = try {
         DataInputStream(baselineFile(k).inputStream()).use { i ->
             val n = i.readInt()
-            if (n != Dsp.profileLen()) null else Dsp.Response(DoubleArray(n) { i.readDouble() }, DoubleArray(n) { i.readDouble() })
+            if (n != Dsp.profileLen()) null
+            else Dsp.Baseline(Dsp.Response(DoubleArray(n) { i.readDouble() }, DoubleArray(n) { i.readDouble() }), DoubleArray(n) { i.readDouble() })
         }
     } catch (_: Exception) { null }
 }
