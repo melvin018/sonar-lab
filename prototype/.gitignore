@@ -1,0 +1,5 @@
+sonar.key
+*.npy
+*.jsonl
+*.wav
+__pycache__/

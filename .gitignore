@@ -1,0 +1,15 @@
+# secrets & local state
+sonar.key
+*.npy
+*.jsonl
+*.wav
+# python
+__pycache__/
+# android
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.kotlin/
+android/app/libs/*.aar
+*.apk
